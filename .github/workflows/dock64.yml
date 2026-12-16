@@ -1,0 +1,107 @@
+name: Build amd64 Docker Image and Release
+
+on:
+  push:
+    tags:
+      - 'v*' # e.g. v1.0.0
+
+env:
+  IMAGE_NAME: app-image
+  PLATFORM: linux/amd64
+  NTFY_URL: https://ntfy.sh/az_alerts
+  TAG: ${{ github.ref_name }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to create the release and upload assets
+
+    steps:
+      - name: Notify start
+        run: |
+          curl -fsS \
+            -H "Title: Build started: ${TAG}" \
+            -H "Tags: hourglass_flowing_sand" \
+            -H "Click: ${RUN_URL}" \
+            -d "Building ${IMAGE_NAME}:${TAG} for ${PLATFORM}" \
+            "${NTFY_URL}" || true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # QEMU is not strictly needed on an amd64 runner, but guarantees the
+      # build works even if GitHub changes the runner architecture.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: amd64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (linux/amd64 only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ env.PLATFORM }}
+          load: true   # load into local docker so it can be saved
+          push: false
+          provenance: false # keeps the saved tar a plain, single-platform image
+          tags: ${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+
+      - name: Verify image architecture is amd64
+        run: |
+          ARCH=$(docker image inspect "${IMAGE_NAME}:${TAG}" --format '{{.Os}}/{{.Architecture}}')
+          echo "Image platform: ${ARCH}"
+          if [ "${ARCH}" != "linux/amd64" ]; then
+            echo "::error::Expected linux/amd64 but got ${ARCH}"
+            exit 1
+          fi
+
+      - name: Save image to tar
+        run: |
+          docker save "${IMAGE_NAME}:${TAG}" -o "${IMAGE_NAME}-${TAG}-amd64.tar"
+          sha256sum "${IMAGE_NAME}-${TAG}-amd64.tar" > "${IMAGE_NAME}-${TAG}-amd64.tar.sha256"
+          ls -lh "${IMAGE_NAME}-${TAG}-amd64.tar"
+
+      - name: Create release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.IMAGE_NAME }}-${{ github.ref_name }}-amd64.tar
+            ${{ env.IMAGE_NAME }}-${{ github.ref_name }}-amd64.tar.sha256
+          generate_release_notes: true
+          body: |
+            ## Load and run on Ubuntu (amd64)
+            ```bash
+            docker load -i ${{ env.IMAGE_NAME }}-${{ github.ref_name }}-amd64.tar
+            docker run --rm ${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+            ```
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Notify success
+        if: success()
+        run: |
+          curl -fsS \
+            -H "Title: Release ready: ${TAG}" \
+            -H "Priority: default" \
+            -H "Tags: white_check_mark,package" \
+            -H "Click: ${RELEASE_URL}" \
+            -d "amd64 Docker image tar for ${TAG} is published. Tap to download." \
+            "${NTFY_URL}" || true
+
+      - name: Notify failure
+        if: failure()
+        run: |
+          curl -fsS \
+            -H "Title: Build FAILED: ${TAG}" \
+            -H "Priority: high" \
+            -H "Tags: x,rotating_light" \
+            -H "Click: ${RUN_URL}" \
+            -d "Build or release for ${TAG} failed. Tap to view logs." \
+            "${NTFY_URL}" || true
