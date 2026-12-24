@@ -1,49 +1,34 @@
-# ---------- Build stage ----------
 FROM node:lts-alpine AS build
-
-RUN apk add --no-cache zstd tar \
+RUN apk add --no-cache zstd tar git \
+    && npm install -g corepack \
     && corepack enable pnpm
 
+# 克隆 coderaft 仓库到 /src
+RUN git clone --depth 1 https://github.com/pithings/coderaft.git /src
 WORKDIR /src
 
-# Copy the entire context (safe — no "not found" possible), then prune.
-COPY . .
-
+# 安装依赖并构建（仓库里已有 package.json、pnpm-lock.yaml 等）
 RUN pnpm install --frozen-lockfile \
     && pnpm build \
     && cd lib \
     && npm pack --pack-destination /tmp
 
-# ---------- Runtime stage ----------
 FROM node:lts-alpine AS runtime
-
 RUN apk add --no-cache zstd \
+    && npm install -g corepack \
     && corepack enable \
     && rm -rf /opt/yarn* /usr/local/lib/node_modules/yarn
 
 COPY --from=build /tmp/coderaft-*.tgz /tmp/coderaft.tgz
-
 RUN mkdir -p /usr/local/lib/node_modules/coderaft \
     && tar -xzf /tmp/coderaft.tgz -C /usr/local/lib/node_modules/coderaft --strip-components=1 \
     && ln -s ../lib/node_modules/coderaft/dist/cli.mjs /usr/local/bin/coderaft \
     && rm /tmp/coderaft.tgz \
-    && zstd -9 --rm /usr/local/bin/node -o /usr/local/bin/node.zst \
-    && printf '%s\n' \
-       '#!/bin/sh' \
-       'set -e' \
-       'if [ -f /usr/local/bin/node.zst ] && [ ! -x /usr/local/bin/node ]; then' \
-       '  zstd -qd /usr/local/bin/node.zst -o /tmp/.node' \
-       '  mv /tmp/.node /usr/local/bin/node' \
-       '  chmod +x /usr/local/bin/node' \
-       '  rm -f /usr/local/bin/node.zst' \
-       'fi' \
-       'exec /usr/local/bin/node "$@"' \
-       > /usr/local/bin/node \
+    && zstd -19 --rm /usr/local/bin/node -o /usr/local/bin/node.zst \
+    && printf '#!/bin/sh\nset -e\nzstd -qd /usr/local/bin/node.zst -o /tmp/.node\nmv /tmp/.node /usr/local/bin/node\nchmod +x /usr/local/bin/node\nrm -f /usr/local/bin/node.zst\nexec /usr/local/bin/node "$@"\n' > /usr/local/bin/node \
     && chmod +x /usr/local/bin/node
 
-# ---------- Final stage ----------
-FROM alpine:3.22
-
+FROM alpine:3.23
 RUN apk add --no-cache bash zstd libstdc++ \
     && mkdir -p /data/workspace /data/home \
     && ln -s /data/home /root \
