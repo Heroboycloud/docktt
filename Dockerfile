@@ -6,25 +6,11 @@ RUN apk add --no-cache zstd tar \
 
 WORKDIR /src
 
-# Copy manifests first (required for install)
-COPY package.json pnpm-lock.yaml ./
-COPY pnpm-workspace.yaml* ./
+# Copy the entire context (safe — no "not found" possible), then prune.
+COPY . .
 
-# Optional source dirs — wildcard so missing dirs don't break the build
-COPY patches/ patches/
-COPY shims/ shims/
-COPY scripts/ scripts/
-
-# lib/package.json is needed before install if it's a workspace package
-COPY lib/package.json lib/
-
-RUN pnpm install --frozen-lockfile
-
-# Now copy the rest of lib/ and tsconfig (optional)
-COPY lib/ lib/
-COPY tsconfig.json* ./
-
-RUN pnpm build \
+RUN pnpm install --frozen-lockfile \
+    && pnpm build \
     && cd lib \
     && npm pack --pack-destination /tmp
 
@@ -41,11 +27,11 @@ RUN mkdir -p /usr/local/lib/node_modules/coderaft \
     && tar -xzf /tmp/coderaft.tgz -C /usr/local/lib/node_modules/coderaft --strip-components=1 \
     && ln -s ../lib/node_modules/coderaft/dist/cli.mjs /usr/local/bin/coderaft \
     && rm /tmp/coderaft.tgz \
-    && zstd -19 --rm /usr/local/bin/node -o /usr/local/bin/node.zst \
+    && zstd -9 --rm /usr/local/bin/node -o /usr/local/bin/node.zst \
     && printf '%s\n' \
        '#!/bin/sh' \
        'set -e' \
-       'if [ ! -x /usr/local/bin/node.zst ] && [ -f /usr/local/bin/node.zst ]; then' \
+       'if [ -f /usr/local/bin/node.zst ] && [ ! -x /usr/local/bin/node ]; then' \
        '  zstd -qd /usr/local/bin/node.zst -o /tmp/.node' \
        '  mv /tmp/.node /usr/local/bin/node' \
        '  chmod +x /usr/local/bin/node' \
@@ -56,7 +42,7 @@ RUN mkdir -p /usr/local/lib/node_modules/coderaft \
     && chmod +x /usr/local/bin/node
 
 # ---------- Final stage ----------
-FROM alpine:3.23
+FROM alpine:3.22
 
 RUN apk add --no-cache bash zstd libstdc++ \
     && mkdir -p /data/workspace /data/home \
